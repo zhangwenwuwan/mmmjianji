@@ -183,39 +183,48 @@ int? _digitValue(String s) {
   return int.tryParse(s);
 }
 
-/// 中文数字转整数：「十五」15、「二十」20、「一百二」120（口语省略「十」）。
+/// 中文数字转整数：
+/// 「十五」15、「二十」20、「一百二」120（省略十位）、「一千二」1200（省略百位）、
+/// 「一千五百零五」1505。
 int? _cnToInt(String s) {
   if (s.isEmpty) return null;
   final single = _cnDigits[s];
   if (single != null) return single;
   var section = 0;
   var num = 0;
-  var sawBigUnit = false;
+  var lastUnit = 0; // 最近遇到的位：10 / 100 / 1000
+  var hasZero = false; // 出现「零」说明后续是个位，不能再补位
   for (final ch in s.split('')) {
     final d = _cnDigits[ch];
     if (d != null) {
       num = d;
+      if (d == 0) hasZero = true;
       continue;
     }
     if (ch == '十') {
       section += (num == 0 ? 1 : num) * 10;
       num = 0;
+      lastUnit = 10;
     } else if (ch == '百') {
       section += (num == 0 ? 1 : num) * 100;
       num = 0;
-      sawBigUnit = true;
+      lastUnit = 100;
     } else if (ch == '千') {
       section += (num == 0 ? 1 : num) * 1000;
       num = 0;
-      sawBigUnit = true;
+      lastUnit = 1000;
     } else {
       return null;
     }
   }
-  var total = section + num;
-  // 「一百二」= 120 而不是 102；「一百二十」含「十」，不进这个分支。
-  if (sawBigUnit && num > 0 && !s.contains('十')) total = section + num * 10;
-  return total;
+  // 口语省略：「一百二」= 120、「一千二」= 1200。
+  // 旧实现不管大单位是百还是千都一律 ×10，把「一千五百零五」算成 1550——
+  // 用户说的「1505 元识别成 1550 元」就是这儿，不是 ASR 听错。
+  // 「零」出现后末尾数字是个位（一千五百零五 = 1505），不补位。
+  if (num > 0 && lastUnit >= 10 && !hasZero) {
+    return section + num * (lastUnit ~/ 10);
+  }
+  return section + num;
 }
 
 class _TimeHit {
@@ -383,6 +392,19 @@ _AmountHit? _parseAmount(String text) {
     }
   }
 
+  // 没有单位的中文数字：离线 ASR 常把「1200」直接吐成「一千二」，
+  // 这类说法和裸阿拉伯数字一样是金额。只收 2 字以上，避免把「一下/一共」里的「一」当钱。
+  final cnBareRe = RegExp(r'[零一二两三四五六七八九十百千]{2,}');
+  for (final m in cnBareRe.allMatches(text)) {
+    final after = m.end < text.length ? text[m.end] : '';
+    if (after.isNotEmpty && '年月日点号时周分秒个笔次天号更'.contains(after)) {
+      continue;
+    }
+    final n = _cnToInt(m.group(0)!);
+    if (n == null || n <= 0) continue;
+    return _AmountHit(n * 100, m.group(0)!, false, m.group(0)!);
+  }
+
   // 没有单位：只认孤立的阿拉伯数字，且排除时间/日期残片。
   // 这是「早餐 15」这类说法，把握不大，置信度会在调用处降权。
   final bareRe = RegExp(r'\d+(?:\.\d{1,2})?');
@@ -394,7 +416,9 @@ _AmountHit? _parseAmount(String text) {
     }
     final v = parseAmountToCents(m.group(0)!);
     if (v == null || v <= 0) continue;
-    if (v >= 100000 && v <= 210000) continue; // 四位年份
+    // ⚠️ 不要在这里按「四位年份」过滤：v 的单位是分，
+    // 100000~210000 正好是 1000~2100 元——买鞋 1200 就是这么被丢掉的。
+    // 带「年/月/日」的日期已在 _parseTime 里挖干净，这里再拦纯属误杀。
     return _AmountHit(v, m.group(0)!, false, m.group(0)!);
   }
   return null;

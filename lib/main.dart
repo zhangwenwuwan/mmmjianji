@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/scheme.dart';
+import 'core/version.dart';
 import 'services/app_log.dart';
 import 'services/offline_speech.dart';
 import 'services/reminder_service.dart';
@@ -33,11 +34,18 @@ void main() {
   AppLog.restore();
   ReminderService.resync();
 
-  // 后台预热离线语音识别引擎：冷启动先把 82MB 模型加载好，
-  // 用户点麦克风时不再转几秒的圈（见 OfflineSpeechService.warmUp）。
-  OfflineSpeechService.warmUp();
-
   runApp(const ProviderScope(child: JianjiApp()));
+
+  // 后台预热离线语音识别引擎：用户点麦克风时不再转几秒的圈。
+  //
+  // 2026-11-24：从 runApp **之前**挪到首帧渲染**之后**。预热要加载 native 库 +
+  // 82MB 模型，是一段 IO/CPU 重活；升版后首次启动时这段更重（新 native 库首次
+  // 加载），放在首帧前会和启动渲染抢资源，正是「升版后第一次打开慢」的来源之一。
+  // 挪到首帧后：先让用户看到界面，预热在后台悄悄进行，点麦克风时照样已就绪
+  // （preInitialize 去重 + listen() 的 ensureInitialized 会共用同一份初始化）。
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    OfflineSpeechService.warmUp();
+  });
 }
 
 class JianjiApp extends ConsumerStatefulWidget {
@@ -240,6 +248,12 @@ class _RootGateState extends State<RootGate> {
 
   static const _kBootInterval = Duration(hours: 24);
 
+  /// 上次启动时的构建号。用来识别「升版后首次启动」——
+  /// 那一次往往隔了较久（下载+安装），会同时触发开幕动画重播和 shader 冷缓存，
+  /// 用户感知为「更新后第一次打开特别慢」。升版首启直接跳过开幕动画，
+  /// 让用户第一时间看到可用的首页（仪式感对新装/日常首次仍保留）。
+  static const _kLastBuild = 'boot_last_build';
+
   /// 首页内容开始浮上来的时刻：呼吸 + 幕张开到 120ms 处。
   ///
   /// 用绝对时刻而不是「从现在起 delay」，因为各块是数据驱动陆续创建的，
@@ -262,6 +276,7 @@ class _RootGateState extends State<RootGate> {
     Future.microtask(() async {
       var onboarded = true;
       var playedRecently = false;
+      var justUpgraded = false;
       try {
         final prefs = await SharedPreferences.getInstance();
         onboarded = prefs.getBool(_kOnboarded) ?? false;
@@ -270,19 +285,28 @@ class _RootGateState extends State<RootGate> {
           playedRecently = DateTime.now().millisecondsSinceEpoch - lastAt <
               _kBootInterval.inMilliseconds;
         }
+        // 升版后首次：已引导的老用户 + 构建号变了。
+        // 必须带 onboarded 条件——新用户首次安装时 lastBuild 也是缺失的，
+        // 但不能跳过开幕动画（那恰恰是最该有仪式感的一次）。
+        final lastBuild = prefs.getInt(_kLastBuild) ?? -1;
+        justUpgraded = onboarded && lastBuild != appBuild;
+        if (lastBuild != appBuild) {
+          unawaited(prefs.setInt(_kLastBuild, appBuild));
+        }
       } catch (e) {
         AppLog.warn('boot', '读取引导状态失败: $e');
       }
       if (!mounted) return;
 
       // 24 小时内播过 → 直接进首页，不演幕。
+      // 升版后首次也直接进（见 _kLastBuild 注释）。
       //
       // ⚠️ 只在**呼吸阶段还没结束**时才允许中途跳过：
       // prefs 首次读取可能要 50~100ms，万一 slow 到 200ms 以上，幕已经在张开了，
       // 这时把 _showSplash 置 false 会让画面从"圆开到一半"直接跳到首页 —— 更难看。
       // 判断窗口放在 kBootBreath 内，跳过就是干净的「底色 → 首页」。
       final elapsed = DateTime.now().difference(_bootStartedAt);
-      final canSkip = playedRecently && elapsed < kBootBreath;
+      final canSkip = (playedRecently || justUpgraded) && elapsed < kBootBreath;
 
       setState(() {
         _onboarded = onboarded;

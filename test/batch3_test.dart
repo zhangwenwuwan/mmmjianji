@@ -59,4 +59,58 @@ void main() {
       expect(r.rows.single.cents, 123450);
     });
   });
+
+  group('账单导入：中性交易 / 作废状态 / 指纹', () {
+    const header = '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态\n';
+
+    test('微信中性交易（收/支 为 "/"）跳过，不记成支出', () {
+      final r = parseBillCsv(
+        '$header'
+        '2026-10-01 10:00:00,零钱充值,微信零钱,充值,/,100.00,零钱,支付成功\n'
+        '2026-10-02 10:00:00,商户消费,某店,午饭,支出,35.00,零钱,支付成功\n',
+      );
+      expect(r.rows.length, 1, reason: '充值/提现是资产内部转移，不是消费');
+      expect(r.skipped, 1);
+      expect(r.rows.single.cents, 3500);
+    });
+
+    test('退款成功 / 交易关闭 / 支付失败 状态都跳过', () {
+      final r = parseBillCsv(
+        '交易时间,交易分类,交易对方,商品说明,收/支,金额,收/付款方式,交易状态\n'
+        '2026-10-01 10:00:00,退款,某店,退款,支出,35.00,余额,退款成功\n'
+        '2026-10-02 10:00:00,购物,某店,关闭单,支出,20.00,余额,交易关闭\n'
+        '2026-10-03 10:00:00,购物,某店,失败单,支出,10.00,余额,支付失败\n'
+        '2026-10-04 10:00:00,餐饮,某店,正常,支出,15.00,余额,交易成功\n',
+      );
+      expect(r.rows.length, 1);
+      expect(r.skipped, 3);
+      expect(r.rows.single.cents, 1500);
+    });
+
+    test('年份异常直接跳过，不让 isolate 抛 RangeError', () {
+      final r = parseBillCsv(
+        '$header'
+        '999999999-10-01 10:00:00,商户消费,某店,a,支出,10.00,零钱,支付成功\n'
+        '2026-10-01 10:00:00,商户消费,某店,b,支出,20.00,零钱,支付成功\n',
+      );
+      expect(r.rows.length, 1);
+      expect(r.skipped, 1);
+    });
+
+    test('简记自身导出的币种列能还原', () {
+      final r = parseBillCsv(
+        '日期,类型,金额,币种,分类,备注\n'
+        '2026-10-01,支出,12.34,USD,餐饮,海外午饭\n',
+      );
+      expect(r.rows.single.currency, 'USD');
+    });
+
+    test('去重指纹含收支方向：同天同金额同备注的收与出是两笔', () {
+      final day = DateTime(2026, 10, 1);
+      final out = billFingerprint(day, 1000, 'x', flow: 'out');
+      final inn = billFingerprint(day, 1000, 'x', flow: 'in');
+      expect(out == inn, isFalse);
+      expect(billFingerprint(day, 1000, 'x', flow: 'out'), out);
+    });
+  });
 }

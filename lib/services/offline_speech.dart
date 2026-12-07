@@ -1,12 +1,8 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:voice_recognizer/voice_recognizer.dart';
-
-import '../core/version.dart';
 
 /// 语音按钮当前处在哪一步。UI 只认这个枚举，不碰识别引擎内部状态。
 enum SpeechStage {
@@ -52,51 +48,23 @@ class OfflineSpeechService {
 
   /// 冷启动预热：后台把离线识别引擎先加载好，用户点麦克风时不再转几秒的圈。
   ///
-  /// 模型文件（约 82MB）首次运行后缓存在应用私有目录。本方法只在 App 版本号
-  /// 变化时清一次旧缓存，其余冷启动直接复用，避免每次都重拷 82MB。
+  /// 模型文件（约 82MB）缓存由 voice_recognizer 引擎自己管理：
+  /// `_prepareModelFiles` 在文件已存在时直接跳过复制，所以这里**不需要**
+  /// 做任何「版本变化就清缓存」的动作——那样只会导致升版后白重拷 82MB。
+  ///
+  /// 2026-11-24：删掉了一段失效的旧清理逻辑。它检查/删除的是
+  /// `paraformer_offline_model`，而引擎真正用的是 `paraformer_model`——
+  /// 两个不同目录，那段 `willDelete = old != appBuild` 删的只是个空壳，
+  /// 既没清到真缓存，又制造了「升版要重拷」的错觉。预热本身保留即可。
   ///
   /// ⚠️ 依赖 voice_recognizer 包已打补丁：`SimpleParaformerRecognizer
   /// ._prepareModelFiles` 在模型文件已存在时跳过复制（否则每次冷启动仍会重拷）。
   /// 补丁路径见 `.workbuddy/memory`。
-  static Future<void> warmUp() async {
-    try {
-      final dir = Directory(
-          '${(await getTemporaryDirectory()).path}/paraformer_offline_model');
-      final marker = File('${dir.path}/.warmbuild');
-
-      // ⚠️ 关键：不能直接在这里创建空目录 + 写标记。
-      // 否则引擎 `_prepareModelFiles` 检查「模型文件是否存在」时会发现目录是空的，
-      // 于是走「删目录 + 重拷 82MB」分支 —— 顺手把刚写的标记也删了，
-      // 结果每次冷启动标记都不在，warmUp 又清目录，陷入「永远重拷」的死循环。
-      //
-      // 正确做法：warmUp 只负责「版本升级时清旧缓存」，模型的复制由引擎完成。
-      // 标记必须在引擎把模型文件真正就位之后才写（见下方 preInitialize 回调）。
-      if (await dir.exists()) {
-        final old =
-            await marker.exists() ? await marker.readAsString() : '';
-        // 仅当「旧标记存在且与当前版本不同」才清缓存（换了模型）。
-        // 标记缺失但模型文件还在（如标记被异常清除）不要删，避免白白重拷 82MB。
-        final willDelete = old.isNotEmpty && old != '$appBuild';
-        if (willDelete) {
-          await dir.delete(recursive: true);
-        }
-      }
-
-      // 后台加载引擎，不阻塞首帧。初始化成功（模型已就位）后再写版本标记，
-      // 供下次冷启动判断。
-      unawaited(
-        VoiceRecognizerRegistry.instance.preInitialize().then((ok) async {
-          if (!ok) return;
-          try {
-            await marker.writeAsString('$appBuild');
-          } catch (_) {
-            // 写标记失败无所谓：下次冷启动会重新评估，顶多重拷一次。
-          }
-        }),
-      );
-    } catch (e) {
-      debugPrint('语音模型缓存校验失败（忽略，下次重试）: $e');
-    }
+  static void warmUp() {
+    // preInitialize 内部自带去重（已就绪/初始化中会复用同一个 Future），
+    // 这里不 await：首帧渲染完成后才调用（见 main.dart），且与用户点麦克风
+    // 时 listen() 里的 ensureInitialized() 共用同一份初始化状态。
+    unawaited(VoiceRecognizerRegistry.instance.preInitialize());
   }
 
   /// 当前这次收音的「立刻收尾」钩子。收音真正开始后才非空。

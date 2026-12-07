@@ -23,6 +23,11 @@ void main() {
   });
 
   testWidgets('导入导出分组只剩三项，旧的明文入口都消失', (tester) async {
+    // DataManagePage 用 ListView 懒加载，「备份与导入」分组在页面很靠下的位置。
+    // Flutter 测试默认视口只有 800×600，那个位置的 widget 不会被 build，
+    // find.text 自然找不到 —— 不是界面缺了，是视口太小。按项目真机尺寸放大。
+    // setSurfaceSize 会在测试框架 tearDown 时自动还原，不污染其它用例。
+    await tester.binding.setSurfaceSize(const Size(1080, 2340));
     await tester.pumpWidget(const ProviderScope(
       child: MaterialApp(home: DataManagePage()),
     ));

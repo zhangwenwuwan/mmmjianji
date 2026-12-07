@@ -56,9 +56,20 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
     // 直接冻住整页（连 _importing 的转圈都不动）。parseBillCsv 是顶层纯函数、
     // 输入输出都是基础类型，正好挪去后台 isolate。
     final text = _ctrl.text;
-    final result = await Isolate.run(() => parseBillCsv(text));
-    if (!mounted) return;
-    setState(() => _result = result);
+    try {
+      final result = await Isolate.run(() => parseBillCsv(text));
+      if (!mounted) return;
+      setState(() => _result = result);
+    } catch (e) {
+      AppLog.error('import', '账单解析失败', e);
+      if (!mounted) return;
+      setState(() => _result = BillParseResult(
+        rows: const [],
+        skipped: 0,
+        warnings: ['解析失败：${e.toString()}'],
+      ));
+      _toast('解析失败，检查文件内容');
+    }
   }
 
   /// 选一个 CSV 文件读进来（微信/支付宝导出的账单通常是 UTF-8 BOM）
@@ -71,7 +82,7 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
       );
       if (picked == null || picked.files.isEmpty) return;
       final f = picked.files.first;
-      String text;
+      String? text;
       if (f.bytes != null) {
         final bytes = f.bytes!;
         text = await Isolate.run(() => _decode(bytes));
@@ -83,10 +94,13 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
         return;
       }
       if (!mounted) return;
-      setState(() {
-        _ctrl.text = text;
-        _result = null;
-      });
+      if (text == null) {
+        _toast('文件不是 UTF-8（支付宝旧版账单是 GBK），'
+            '请用 WPS/文本编辑器另存为 UTF-8 CSV 再导入');
+        return;
+      }
+      _ctrl.text = text;
+      setState(() => _result = null);
       _toast('已读入 ${text.length} 个字符，点「解析」开始');
     } catch (e) {
       AppLog.error('import', '选择文件失败', e);
@@ -94,16 +108,16 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
     }
   }
 
-  /// 优先 UTF-8，失败退回 GBK（国内账单常见编码）
-  static String _decode(List<int> bytes) {
+  /// 只认 UTF-8（带不带 BOM 都行）。
+  ///
+  /// 旧代码失败后退回 latin1，注释还写着「退回 GBK」——但 latin1 解 GBK 字节
+  /// 得到的全是 "Ä³ô" 这类乱码，还会被原样记进账。宁可明确拒绝并给转码指引，
+  /// 也不能让错数据静悄悄入库。
+  static String? _decode(List<int> bytes) {
     try {
       return utf8.decode(bytes, allowMalformed: false);
     } catch (_) {
-      try {
-        return latin1.decode(bytes);
-      } catch (_) {
-        return utf8.decode(bytes, allowMalformed: true);
-      }
+      return null;
     }
   }
 
@@ -143,33 +157,36 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
       final existing =
           await store.entriesBetween(book.id, days.first, days.last);
       final seen = {
-        for (final e in existing) billFingerprint(e.day, e.amountCents, e.memo),
+        for (final e in existing)
+          billFingerprint(e.day, e.amountCents, e.memo, flow: e.flow),
       };
 
-      var inserted = 0;
       var duplicated = 0;
+      final pending = <BillEntryInput>[];
       for (final row in result.rows) {
         final memo = billMemoOf(row);
-        final fp = billFingerprint(row.day, row.cents, memo);
+        final fp = billFingerprint(row.day, row.cents, memo, flow: row.flow);
         if (seen.contains(fp)) {
           duplicated++;
           continue;
         }
         final bucket = bucketByName[row.category];
-        await store.addEntry(
-          bookId: book.id,
-          pocketId: pocket.id,
-          bucketId: bucket?.id,
+        pending.add(BillEntryInput(
           flow: row.flow,
           amountCents: row.cents,
           memo: memo,
           day: row.day,
+          bucketId: bucket?.id,
           tags: row.tags,
           reimburse: row.reimburse,
-        );
+          // 简记自己导出的 CSV 带币种列，导回来要还回去；平台账单留空跟随账户。
+          currency: row.currency.isEmpty ? null : row.currency,
+        ));
         seen.add(fp);
-        inserted++;
       }
+      // 一个事务全落库：中途失败全部回滚，不留「导入失败但进了一半」的烂摊子。
+      await store.addBillEntries(book.id, pocket.id, pending);
+      final inserted = pending.length;
 
       if (!mounted) return;
       bumpRevision(ref);
@@ -311,7 +328,9 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
             maxLines: 6,
             // 没有 onChanged 的话，直接 Ctrl+V 粘进来不会重建本页，
             // 下面「解析」按钮一直停在 onPressed: null 的禁用态，整条导入链路点不动。
-            onChanged: (_) => setState(() {}),
+            // 更要紧的是：文本一改，上一次的解析结果必须作废——否则用户粘了新账单
+            // 却直接点「导入 N 笔」，导进去的还是上一批。
+            onChanged: (_) => setState(() => _result = null),
             style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
             decoration: const InputDecoration(
               hintText: '把账单 CSV 内容粘到这里…',
@@ -424,7 +443,7 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              '重复的会自动跳过（同一天 + 同金额 + 同备注视为同一条）。'
+              '重复的会自动跳过（同一天 + 同金额 + 同备注 + 同收支方向视为同一条）。'
               '分类名能对上就自动归类，对不上记为「未分类」。',
               style: TextStyle(
                   fontSize: 12, height: 1.5, color: Palette.inkFaint(context)),

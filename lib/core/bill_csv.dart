@@ -17,6 +17,7 @@ class BillRow {
     this.method = '',
     this.tags = '',
     this.reimburse = 0,
+    this.currency = '',
   });
 
   final DateTime day;
@@ -30,6 +31,9 @@ class BillRow {
   final String method;
   final String tags;
   final int reimburse;
+
+  /// 简记自身导出的 CSV 带「币种」列，导入时还回去；平台账单通常没有，留空跟随账户。
+  final String currency;
 }
 
 class BillParseResult {
@@ -117,12 +121,32 @@ DateTime? _parseDate(String raw) {
   final m = int.tryParse(p[1]);
   final d = int.tryParse(p[2]);
   if (y == null || m == null || d == null) return null;
+  // 年份也要挡：DateTime(999999999, 1, 1) 会直接抛 RangeError，
+  // 而解析跑在 isolate 里，异常会一路冒到 UI 变成「解析按钮点了没反应」。
+  if (y < 1 || y > 9999) return null;
   if (m < 1 || m > 12 || d < 1) return null;
   // 还要挡住 2 月 31 日这种：DateTime(2026, 2, 31) 会**静默滚到 3 月 3 日**，
   // 那笔账就被记到下个月的统计里，而用户在界面上完全看不出来。
   if (d > DateTime(y, m + 1, 0).day) return null;
   return DateTime(y, m, d);
 }
+
+/// 作废状态词：这些行是退款单 / 失败单 / 关闭单，不能当真实收支入账。
+/// 支付宝常见「交易关闭 / 退款成功 / 已全额退款」，微信常见「已全额退款 / 已退款」。
+const _kVoidStatusWords = <String>[
+  '已全额退款',
+  '退款成功',
+  '已退款',
+  '交易关闭',
+  '支付失败',
+  '转账失败',
+  '交易失败',
+  '已撤销',
+  '已取消',
+  '退款中',
+  '已退回',
+  '等待付款',
+];
 
 /// 找表头：返回列名 → 下标
 Map<String, int> _mapHeader(List<String> cells) {
@@ -166,7 +190,20 @@ String _pick(List<String> cells, Map<String, int> map, String key) {
 }
 
 /// 解析账单文本。识别不了表头时返回空结果 + 警告。
+/// 解析跑在 isolate 里，任何未捕获异常都会冒到 UI 变成「点了解析没反应」——这里兜住。
 BillParseResult parseBillCsv(String text) {
+  try {
+    return _parseBillCsv(text);
+  } catch (e) {
+    return BillParseResult(
+      rows: const [],
+      skipped: 0,
+      warnings: ['解析失败：${e.toString()}'],
+    );
+  }
+}
+
+BillParseResult _parseBillCsv(String text) {
   final warnings = <String>[];
   var skipped = 0;
   final rows = <BillRow>[];
@@ -223,8 +260,10 @@ BillParseResult parseBillCsv(String text) {
 
     final flowRaw = _pick(cells, map, 'flow');
     final statusRaw = _pick(cells, map, 'status');
-    // 「不计收支」「退款成功」这类行不该进账
-    if (flowRaw.contains('不计') || statusRaw.contains('已全额退款')) {
+    // 不计收支 / 作废状态的行不该进账。
+    // 旧代码只查「已全额退款」，注释里写的「退款成功」等压根没实现——
+    // 退款单、关闭单会混进流水，支出凭空虚高。
+    if (flowRaw.contains('不计') || _kVoidStatusWords.any(statusRaw.contains)) {
       skipped++;
       continue;
     }
@@ -233,13 +272,19 @@ BillParseResult parseBillCsv(String text) {
       flow = 'in';
     } else if (flowRaw.contains('支出') || flowRaw == '支') {
       flow = 'out';
+    } else if (flowRaw.contains('转账')) {
+      // 简记自身导出 / 平台账单里的转账行：账单没有转账语义，跳过
+      skipped++;
+      continue;
+    } else if (map.containsKey('flow') &&
+        (flowRaw.isEmpty || flowRaw == '/' || flowRaw == '-' || flowRaw == '—')) {
+      // 微信中性交易（零钱充值/提现/转账）：「收/支」列是 "/" 或空。
+      // 旧代码默认落 'out'，把资产内部转移记成真实支出——月度支出直接虚高。
+      skipped++;
+      continue;
     } else {
-      // 简记自己的导出：类型列写的是「支出/收入/转账」
-      if (flowRaw.contains('转账')) {
-        skipped++;
-        continue;
-      }
-      flow = flowRaw.contains('收入') ? 'in' : 'out';
+      // 通用 CSV 压根没有收支列：保持原有行为，按支出处理
+      flow = 'out';
     }
 
     final reimburseText = _pick(cells, map, 'reimburse');
@@ -255,6 +300,7 @@ BillParseResult parseBillCsv(String text) {
       reimburse: reimburseText.contains('待报销')
           ? 1
           : (reimburseText.contains('已报销') ? 2 : 0),
+      currency: _pick(cells, map, 'currency'),
     ));
   }
 
@@ -275,6 +321,8 @@ String billMemoOf(BillRow row) {
   return text.length > 60 ? text.substring(0, 60) : text;
 }
 
-/// 去重指纹：同一天、同金额、同备注视为重复
-String billFingerprint(DateTime day, int cents, String memo) =>
-    '${dayKey(day)}|$cents|$memo';
+/// 去重指纹：同一天、同金额、同备注、**同收支方向**视为重复。
+/// 方向必须进指纹：同一天给同一人付 100、又收回 100（备注相同）是两笔真账，
+/// 旧指纹把它们当一笔，退款收入会被静默吃掉。
+String billFingerprint(DateTime day, int cents, String memo, {String flow = ''}) =>
+    '${dayKey(day)}|$cents|$memo|$flow';

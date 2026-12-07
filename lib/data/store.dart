@@ -410,6 +410,29 @@ class Entry {
       );
 }
 
+/// 账单批量导入的单笔输入。纯数据，不带 DB 细节。
+class BillEntryInput {
+  const BillEntryInput({
+    required this.flow,
+    required this.amountCents,
+    required this.memo,
+    required this.day,
+    this.bucketId,
+    this.tags = '',
+    this.reimburse = 0,
+    this.currency,
+  });
+
+  final String flow;
+  final int amountCents;
+  final String memo;
+  final DateTime day;
+  final int? bucketId;
+  final String tags;
+  final int reimburse;
+  final String? currency;
+}
+
 class Goal {
   const Goal({
     required this.id,
@@ -2404,6 +2427,45 @@ class LedgerStore {
           conflictAlgorithm: ConflictAlgorithm.replace);
 
   // ---------------------------------------------------------------- 流水
+
+  /// 账单导入专用：一批流水在一个事务里落库，要么全成、要么全回滚。
+  /// 逐笔 addEntry 中途失败会留半截数据——用户看到「导入失败」，账却进了一半。
+  Future<void> addBillEntries(
+    int bookId,
+    int pocketId,
+    List<BillEntryInput> rows,
+  ) async {
+    if (rows.isEmpty) return;
+    await _db.transaction((txn) async {
+      final createdAt = DateTime.now().toIso8601String();
+      for (final r in rows) {
+        await txn.insert('entries', {
+          'book_id': bookId,
+          'pocket_id': pocketId,
+          'to_pocket_id': null,
+          'bucket_id': r.bucketId,
+          'flow': r.flow,
+          'amount_cents': r.amountCents,
+          'split_cents': 0,
+          'memo': r.memo,
+          'day': dayKey(r.day),
+          'day_time': _timeKey(null),
+          'tags': r.tags,
+          'reimburse': r.reimburse,
+          'mood': 0,
+          'fee_cents': 0,
+          'discount_cents': 0,
+          'exclude_from_stats': 0,
+          'exclude_from_budget': 0,
+          'currency': r.currency,
+          'to_amount_cents': null,
+          'refund_of_id': null,
+          'adjustment': 0,
+          'created_at': createdAt,
+        });
+      }
+    });
+  }
 
   Future<int> addEntry({
     required int bookId,

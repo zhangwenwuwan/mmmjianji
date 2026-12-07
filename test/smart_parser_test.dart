@@ -75,6 +75,19 @@ void main() {
       expect(bare.confidence, lessThan(explicit.confidence));
     });
 
+    test('语音「买鞋1200」没说单位也要认（旧代码把 120000 分当四位年份丢掉）', () {
+      expect(parseSmartText('买鞋1200', ctx()).amountCents, 120000);
+      expect(parseSmartText('买鞋1200元', ctx()).amountCents, 120000);
+      expect(parseSmartText('买鞋1505', ctx()).amountCents, 150500);
+    });
+
+    test('ASR 直接吐中文数字「一千二」也要认', () {
+      expect(parseSmartText('买鞋一千二', ctx()).amountCents, 120000);
+      expect(parseSmartText('买鞋一千五百零五元', ctx()).amountCents, 150500);
+      // 单字「一」不能当 1 元：「记一下」这种语气词满天飞
+      expect(parseSmartText('记一下买鞋', ctx()).amountCents, isNull);
+    });
+
     test('日期数字不能被当成金额', () {
       final d = parseSmartText('3月5日 房租 2000 元', ctx());
       expect(d.amountCents, 200000);
