@@ -1,5 +1,4 @@
 import 'app_glyph.dart';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -10,6 +9,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/rules.dart';
 import '../core/bill_csv.dart';
+import '../core/gbk_codec.dart';
+import '../core/xlsx_reader.dart';
 import '../data/store.dart';
 import '../services/app_log.dart';
 import '../state/ledger_state.dart';
@@ -72,26 +73,49 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
     }
   }
 
-  /// 选一个 CSV 文件读进来（微信/支付宝导出的账单通常是 UTF-8 BOM）
+  /// 选一个账单文件（CSV / TXT / 微信「个人对账」导出的 xlsx）读进来。
   Future<void> _pickFile() async {
     try {
       final picked = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: ['csv', 'txt'],
-        withData: true,
+        allowedExtensions: ['csv', 'txt', 'xlsx'],
+        // 不预读 bytes：支付宝账单可能有几 MB，withData:true 会在某些 content:// URI
+        // 上抛异常，直接掉进下面的 catch 变成「选文件失败」——用户完全看不出原因。
+        // withReadStream 兜底：有些机型拿不到缓存 path，只能按流读。
+        withData: false,
+        withReadStream: true,
       );
       if (picked == null || picked.files.isEmpty) return;
       final f = picked.files.first;
-      String? text;
-      if (f.bytes != null) {
-        final bytes = f.bytes!;
-        text = await Isolate.run(() => _decode(bytes));
-      } else if (f.path != null) {
-        final bytes = await File(f.path!).readAsBytes();
-        text = await Isolate.run(() => _decode(bytes));
-      } else {
+
+      Uint8List? bytes;
+      if (f.path != null) {
+        bytes = await File(f.path!).readAsBytes();
+      } else if (f.bytes != null) {
+        bytes = f.bytes;
+      } else if (f.readStream != null) {
+        final chunks = <int>[];
+        await for (final chunk in f.readStream!) {
+          chunks.addAll(chunk);
+        }
+        bytes = Uint8List.fromList(chunks);
+      }
+      if (bytes == null || bytes.isEmpty) {
         _toast('读不到文件内容');
         return;
+      }
+
+      // 按文件头判断：xlsx 本质是 zip（PK\x03\x04），其余当文本
+      final isZip = bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B;
+      String? text;
+      if (isZip) {
+        text = await Isolate.run(() => xlsxToCsv(bytes!));
+        if (text == null) {
+          if (mounted) _toast('这个 xlsx 解析不了，试试用 WPS 另存为 CSV 再导入');
+          return;
+        }
+      } else {
+        text = await Isolate.run(() => _decode(bytes!));
       }
       if (!mounted) return;
       if (text == null) {
@@ -104,22 +128,17 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
       _toast('已读入 ${text.length} 个字符，点「解析」开始');
     } catch (e) {
       AppLog.error('import', '选择文件失败', e);
-      if (mounted) _toast('选文件失败，换个文件试试');
+      if (!mounted) return;
+      // 把真实原因露出来（截断），否则用户只能看到「换个文件试试」这种废话
+      final msg = e.toString().replaceAll('\n', ' ');
+      _toast('选文件失败：${msg.length > 60 ? msg.substring(0, 60) : msg}');
     }
   }
 
-  /// 只认 UTF-8（带不带 BOM 都行）。
-  ///
-  /// 旧代码失败后退回 latin1，注释还写着「退回 GBK」——但 latin1 解 GBK 字节
-  /// 得到的全是 "Ä³ô" 这类乱码，还会被原样记进账。宁可明确拒绝并给转码指引，
-  /// 也不能让错数据静悄悄入库。
-  static String? _decode(List<int> bytes) {
-    try {
-      return utf8.decode(bytes, allowMalformed: false);
-    } catch (_) {
-      return null;
-    }
-  }
+  /// 账单文本解码：UTF-8 优先，失败退 GBK（支付宝导出的交易明细就是 GBK）。
+  /// 都不是文本时返回 null，调用方提示换文件。
+  static String? _decode(List<int> bytes) =>
+      decodeBillText(bytes is Uint8List ? bytes : Uint8List.fromList(bytes));
 
   Future<void> _import() async {
     final result = _result;
@@ -240,7 +259,7 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
                 Text(
                   '微信：我 → 服务 → 钱包 → 账单 → 常见问题 → 下载账单 → 用于个人对账\n'
                   '支付宝：我的 → 账单 → 右上角 … → 开具交易流水证明 → 用于个人对账\n'
-                  '拿到 CSV 后解压，用文本/表格打开全选复制，粘到下面即可。',
+                  '解压后直接选 CSV 或 xlsx（微信新版是 xlsx），也可以粘贴内容。',
                   style: TextStyle(
                       fontSize: 12,
                       height: 1.6,
@@ -300,7 +319,7 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
                   Icon(Icons.folder_open,
                       size: 18, color: Palette.brand(context)),
                   const SizedBox(width: 8),
-                  Text('选择 CSV 文件',
+                  Text('选择账单文件（CSV / xlsx）',
                       style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
@@ -443,7 +462,8 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              '重复的会自动跳过（同一天 + 同金额 + 同备注 + 同收支方向视为同一条）。'
+              '重复的会自动跳过（同一天 + 同金额 + 同备注 + 同收支方向视为同一条）；'
+              '已退款 / 交易关闭的作废单也会跳过，所以合计可能比账单少。'
               '分类名能对上就自动归类，对不上记为「未分类」。',
               style: TextStyle(
                   fontSize: 12, height: 1.5, color: Palette.inkFaint(context)),

@@ -105,6 +105,17 @@ void main() {
       expect(r.rows.single.currency, 'USD');
     });
 
+    test('「对方已退还」与「部分退款」也跳过', () {
+      final r = parseBillCsv(
+        '$header'
+        '2026-10-01 10:00:00,转账,张三,还款,支出,100.00,零钱,对方已退还\n'
+        '2026-10-02 10:00:00,商户消费,某店,a,支出,50.00,零钱,部分退款\n'
+        '2026-10-03 10:00:00,商户消费,某店,b,支出,20.00,零钱,支付成功\n',
+      );
+      expect(r.rows.length, 1);
+      expect(r.skipped, 2);
+    });
+
     test('去重指纹含收支方向：同天同金额同备注的收与出是两笔', () {
       final day = DateTime(2026, 10, 1);
       final out = billFingerprint(day, 1000, 'x', flow: 'out');
