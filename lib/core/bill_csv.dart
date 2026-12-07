@@ -349,6 +349,32 @@ String billMemoOf(BillRow row) {
   return text.length > 60 ? text.substring(0, 60) : text;
 }
 
+/// 找出与已有记录重复的账单行：同一天 + 同金额 + 同方向，按顺序一对一消耗。
+/// 返回 (账单行下标, 已有记录下标) 对。
+///
+/// 为什么不比备注：老用户手动记账的备注（「午饭」）和账单里的商户名
+/// （「某某餐厅」）永远对不上，比备注等于永远发现不了重复。
+List<({int row, int existing})> matchDuplicateRows(
+  List<BillRow> rows,
+  List<({DateTime day, int cents, String flow})> existing,
+) {
+  final pool = <String, List<int>>{};
+  for (var i = 0; i < existing.length; i++) {
+    final e = existing[i];
+    final key = '${dayKey(e.day)}|${e.cents}|${e.flow}';
+    (pool[key] ??= <int>[]).add(i);
+  }
+  final pairs = <({int row, int existing})>[];
+  for (var i = 0; i < rows.length; i++) {
+    final r = rows[i];
+    final list = pool['${dayKey(r.day)}|${r.cents}|${r.flow}'];
+    if (list != null && list.isNotEmpty) {
+      pairs.add((row: i, existing: list.removeAt(0)));
+    }
+  }
+  return pairs;
+}
+
 /// 去重指纹：同一天、同金额、同备注、**同收支方向**视为重复。
 /// 方向必须进指纹：同一天给同一人付 100、又收回 100（备注相同）是两笔真账，
 /// 旧指纹把它们当一笔，退款收入会被静默吃掉。

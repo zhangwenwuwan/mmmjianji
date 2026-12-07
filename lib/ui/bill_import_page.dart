@@ -43,6 +43,13 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
   int? _pocketId;
   bool _importing = false;
 
+  /// 与已有流水「同日期 + 同金额 + 同方向」的候选项。
+  /// 老用户可能早就手动记过同一笔，备注对不上、指纹匹配不到，必须按日期+金额找。
+  List<({BillRow row, int index, Entry match})> _dupes = const [];
+
+  /// 用户勾选「跳过」的行下标（默认全选 = 不重复记账）。
+  Set<int> _skip = <int>{};
+
   @override
   void dispose() {
     _ctrl.dispose();
@@ -75,7 +82,49 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
       result = parseBillCsv(text);
     }
     if (!mounted) return;
-    setState(() => _result = result);
+    setState(() {
+      _result = result;
+      _dupes = const [];
+      _skip = <int>{};
+    });
+    await _findDuplicates(result);
+  }
+
+  /// 找出与已有流水重复的行：同一天 + 同金额 + 同收支方向。
+  /// 不比备注——手动记账的备注和账单里的商户名根本对不上。
+  Future<void> _findDuplicates(BillParseResult result) async {
+    if (result.rows.isEmpty) return;
+    try {
+      final store = await ref.read(storeProvider.future);
+      final book = await ref.read(activeBookProvider.future);
+      final days = result.rows.map((r) => r.day).toList()..sort();
+      final existing =
+          await store.entriesBetween(book.id, days.first, days.last);
+
+      // 匹配逻辑抽在 bill_csv.matchDuplicateRows 里，可单测
+      final pairs = matchDuplicateRows(
+        result.rows,
+        [
+          for (final e in existing)
+            (day: e.day, cents: e.amountCents, flow: e.flow),
+        ],
+      );
+      if (!mounted) return;
+      setState(() {
+        _dupes = [
+          for (final p in pairs)
+            (
+              row: result.rows[p.row],
+              index: p.row,
+              match: existing[p.existing],
+            ),
+        ];
+        // 默认全部勾选跳过：重复记账比漏记更难发现
+        _skip = {for (final p in pairs) p.row};
+      });
+    } catch (e) {
+      AppLog.warn('import', '重复检测失败（不影响导入）: $e');
+    }
   }
 
   /// 选一个账单文件（CSV / TXT / 微信「个人对账」导出的 xlsx）读进来。
@@ -132,7 +181,11 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
         return;
       }
       _ctrl.text = text;
-      setState(() => _result = null);
+      setState(() {
+        _result = null;
+        _dupes = const [];
+        _skip = <int>{};
+      });
       _toast('已读入 ${text.length} 个字符，点「解析」开始');
     } catch (e) {
       AppLog.error('import', '选择文件失败', e);
@@ -174,18 +227,18 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
         for (final b in buckets) b.title: b,
       };
 
-      // 去重：先取这批账单日期范围内的已有流水，做指纹集合
-      final days = result.rows.map((r) => r.day).toList()..sort();
-      final existing =
-          await store.entriesBetween(book.id, days.first, days.last);
-      final seen = {
-        for (final e in existing)
-          billFingerprint(e.day, e.amountCents, e.memo, flow: e.flow),
-      };
+      // 与已有流水的重复由用户在「可能重复」列表里勾选决定（_skip）；
+      // 这里只在批内再做一次指纹去重，防止账单文件自身有重复行。
+      final seen = <String>{};
 
       var duplicated = 0;
       final pending = <BillEntryInput>[];
-      for (final row in result.rows) {
+      for (var i = 0; i < result.rows.length; i++) {
+        if (_skip.contains(i)) {
+          duplicated++;
+          continue;
+        }
+        final row = result.rows[i];
         final memo = billMemoOf(row);
         final fp = billFingerprint(row.day, row.cents, memo, flow: row.flow);
         if (seen.contains(fp)) {
@@ -354,7 +407,11 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
             // 下面「解析」按钮一直停在 onPressed: null 的禁用态，整条导入链路点不动。
             // 更要紧的是：文本一改，上一次的解析结果必须作废——否则用户粘了新账单
             // 却直接点「导入 N 笔」，导进去的还是上一批。
-            onChanged: (_) => setState(() => _result = null),
+            onChanged: (_) => setState(() {
+              _result = null;
+              _dupes = const [];
+              _skip = <int>{};
+            }),
             style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
             decoration: const InputDecoration(
               hintText: '把账单 CSV 内容粘到这里…',
@@ -412,6 +469,82 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
                 ],
               ),
             ),
+            if (_dupes.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Panel(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.copy_all_outlined,
+                            size: 16, color: Palette.expense),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '发现 ${_dupes.length} 笔可能与已有账单重复',
+                            style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: Palette.expense),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '同一天 + 同金额 + 同方向的记录列在下面。勾选的不会导入；'
+                      '如果确实是两笔，取消勾选即可。',
+                      style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.5,
+                          color: Palette.inkSoft(context)),
+                    ),
+                    Row(
+                      children: [
+                        TextButton(
+                          onPressed: () => setState(
+                              () => _skip = {for (final d in _dupes) d.index}),
+                          child: const Text('全部跳过',
+                              style: TextStyle(fontSize: 12)),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() => _skip = <int>{}),
+                          child: const Text('全部导入',
+                              style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                    for (final d in _dupes)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: _skip.contains(d.index),
+                        onChanged: (v) => setState(() {
+                          if (v == true) {
+                            _skip.add(d.index);
+                          } else {
+                            _skip.remove(d.index);
+                          }
+                        }),
+                        title: Text(
+                          '${dayKey(d.row.day)} · ${centsToText(d.row.cents)} 元'
+                          ' · ${d.row.flow == 'in' ? '收入' : '支出'}',
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                        subtitle: Text(
+                          '账单：${billMemoOf(d.row).isEmpty ? '（无备注）' : billMemoOf(d.row)}\n'
+                          '已有：${d.match.memo.isEmpty ? '（无备注）' : d.match.memo}',
+                          style: const TextStyle(fontSize: 11),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             SectionLabel('导入到哪个账户'),
             if (pockets.isEmpty)
@@ -462,13 +595,16 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
               height: 50,
               child: FilledButton(
                 onPressed: result.rows.isEmpty || _importing ? null : _import,
-                child: Text(_importing ? '导入中…' : '导入 ${result.rows.length} 笔'),
+                child: Text(_importing
+                    ? '导入中…'
+                    : '导入 ${result.rows.length - _skip.length} 笔'
+                        '${_skip.isNotEmpty ? '（跳过 ${_skip.length} 笔重复）' : ''}'),
               ),
             ),
             const SizedBox(height: 8),
             Text(
-              '重复的会自动跳过（同一天 + 同金额 + 同备注 + 同收支方向视为同一条）；'
-              '已退款 / 交易关闭的作废单也会跳过，所以合计可能比账单少。'
+              '导入前会把「同一天 + 同金额 + 同方向」的已有记录列出来，由你决定跳过还是照常导入；'
+              '已退款 / 交易关闭的作废单会自动跳过，所以合计可能比账单少。'
               '分类名能对上就自动归类，对不上记为「未分类」。',
               style: TextStyle(
                   fontSize: 12, height: 1.5, color: Palette.inkFaint(context)),

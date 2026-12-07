@@ -1707,7 +1707,10 @@ class _MiniRankPanel extends StatelessWidget {
   });
 
   final String title;
-  final List<({String label, int cents})> items;
+
+  /// glyph 为账户图标（emoji / ic:/ img: 三套标识），走 AppGlyph 渲染，
+  /// 不能只用 glyphLabel 转成文本——`ic:` 的 PNG 图标会变成占位符，和资产页对不上。
+  final List<({String? glyph, String label, int cents})> items;
   final String symbol;
   final bool hide;
   final String? footnote;
@@ -1752,6 +1755,10 @@ class _MiniRankPanel extends StatelessWidget {
           for (final it in top) ...[
             Row(
               children: [
+                if (it.glyph != null && it.glyph!.isNotEmpty) ...[
+                  AppGlyph(it.glyph!, size: 16),
+                  const SizedBox(width: 6),
+                ],
                 Expanded(
                   child: Text(
                     it.label,
@@ -1816,7 +1823,7 @@ class _TagRankPanel extends ConsumerWidget {
     final list = ref.watch(tagTotalsProvider(range)).valueOrNull ?? const [];
     return _MiniRankPanel(
       title: '标签占比',
-      items: [for (final t in list) (label: t.tag, cents: t.cents)],
+      items: [for (final t in list) (glyph: null, label: t.tag, cents: t.cents)],
       symbol: symbol,
       hide: hide,
       // 必须写清楚，否则用户把几项加起来发现超过总支出，会以为统计有 bug
@@ -1839,9 +1846,11 @@ class _PocketSplitPanel extends ConsumerWidget {
     return _MiniRankPanel(
       title: '账户收支',
       items: [
-        // displayName：简称优先，和资产页/流水行看到的是同一个名字
+        // 图标走 AppGlyph、名字用 displayName：和资产页/流水行完全一致。
+        // 旧代码把图标塞进 label 里走 glyphLabel，`ic:` 的 PNG 会退化成占位字符。
         for (final p in list)
-          (label: '${glyphLabel(p.pocket.glyph)} ${p.pocket.displayName}',
+          (glyph: p.pocket.glyph,
+              label: p.pocket.displayName,
               cents: p.cents),
       ],
       symbol: symbol,

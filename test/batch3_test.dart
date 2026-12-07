@@ -125,6 +125,46 @@ void main() {
       expect(r.skipped, 2);
     });
 
+    test('已有流水按「同日期+同金额+同方向」识别重复；一条只消耗一次', () {
+      BillRow row(DateTime d, int cents, String flow) =>
+          BillRow(day: d, cents: cents, flow: flow);
+      final existing = [
+        (day: DateTime(2026, 10, 1), cents: 3500, flow: 'out'),
+      ];
+
+      // 备注不同也认（手动记的备注和账单商户名对不上）
+      final hit = matchDuplicateRows(
+        [row(DateTime(2026, 10, 1), 3500, 'out')],
+        existing,
+      );
+      expect(hit.length, 1);
+      expect(hit.single.existing, 0);
+
+      // 方向不同不认
+      expect(
+        matchDuplicateRows([row(DateTime(2026, 10, 1), 3500, 'in')], existing),
+        isEmpty,
+      );
+      // 金额 / 日期不同不认
+      expect(
+        matchDuplicateRows([row(DateTime(2026, 10, 1), 3501, 'out')], existing),
+        isEmpty,
+      );
+      expect(
+        matchDuplicateRows([row(DateTime(2026, 10, 2), 3500, 'out')], existing),
+        isEmpty,
+      );
+      // 账单里两行同款、库里只有一笔：只能标一行
+      expect(
+        matchDuplicateRows([
+          row(DateTime(2026, 10, 1), 3500, 'out'),
+          row(DateTime(2026, 10, 1), 3500, 'out'),
+        ], existing)
+            .length,
+        1,
+      );
+    });
+
     test('去重指纹含收支方向：同天同金额同备注的收与出是两笔', () {
       final day = DateTime(2026, 10, 1);
       final out = billFingerprint(day, 1000, 'x', flow: 'out');

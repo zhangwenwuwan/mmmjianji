@@ -1,13 +1,7 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../core/rules.dart';
-import '../data/store.dart';
-import '../services/app_log.dart';
-import '../services/auto_backup.dart';
 import '../state/ledger_state.dart';
 import 'bill_import_page.dart';
 import 'book_manage_page.dart';
@@ -15,8 +9,7 @@ import 'bucket_manage_page.dart';
 import 'common.dart';
 import 'category_migration_page.dart';
 import 'statement_share_page.dart';
-import 'data_actions.dart'
-    show exportBackup, importFromFile, runWithProgress;
+import 'data_actions.dart' show exportBackup, importFromFile;
 import 'motion.dart';
 import 'pocket_manage_page.dart';
 import 'recycle_bin_page.dart';
@@ -33,105 +26,6 @@ class DataManagePage extends ConsumerStatefulWidget {
 }
 
 class _DataManagePageState extends ConsumerState<DataManagePage> {
-  List<({String name, int bytes, DateTime at, String path})> _backups =
-      const [];
-  bool _loadingBackups = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadBackups();
-  }
-
-  Future<void> _loadBackups() async {
-    final files = await AutoBackup.list();
-    final items = <({String name, int bytes, DateTime at, String path})>[];
-    for (final f in files) {
-      try {
-        final stat = await f.stat();
-        items.add((
-          name: f.path.split(RegExp(r'[\\/]')).last,
-          bytes: stat.size,
-          at: stat.modified,
-          path: f.path,
-        ));
-      } catch (_) {}
-    }
-    if (!mounted) return;
-    setState(() {
-      _backups = items;
-      _loadingBackups = false;
-    });
-  }
-
-  Future<void> _backupNow() async {
-    final store = await ref.read(storeProvider.future);
-    final run = await AutoBackup.run(store);
-    await _loadBackups();
-    if (!mounted) return;
-    // ⚠️ 不能再把「今天已备份」和「写盘失败」说成同一句话：
-    // 磁盘满/序列化异常时用户看到"今天已经备份过了"，于是不再手动导出，
-    // 而实际上一份都没存下来。
-    ScaffoldMessenger.of(context).toast(switch (run.result) {
-      AutoBackupResult.written => '已备份一份',
-      AutoBackupResult.skipped => '今天已经备份过了',
-      AutoBackupResult.failed => '备份失败：磁盘可能满了，请改用「导出备份」',
-    });
-  }
-
-  Future<void> _restore(String path) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('用这份备份覆盖当前数据？'),
-        content: const Text('当前所有记录会被替换，无法撤销。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('覆盖恢复', style: TextStyle(color: Palette.expense)),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    final store = await ref.read(storeProvider.future);
-    // 覆盖前先留一份快照：恢复错了（选错文件）也得有退路。
-    // 以前是「一个对话框 + 直接覆盖」，选错那份就是最后一份，就真没了。
-    if (!mounted) return;
-    final snapshot = await runWithProgress(
-        context, '正在备份旧数据…', () => store.exportJson());
-    try {
-      final text = await AutoBackup.read(_fileOf(path));
-      if (!mounted) return;
-      await runWithProgress(
-          context, '正在恢复备份…', () => store.importJson(text));
-      if (!mounted) return;
-      bumpRevision(ref);
-      ScaffoldMessenger.of(context)
-          .toast('已恢复（恢复前的数据已存为 automatic 备份）');
-    } catch (e) {
-      await _restoreSnapshotQuietly(store, snapshot);
-      bumpRevision(ref);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .toast('恢复失败，详情见日志中心');
-    }
-  }
-
-  static File _fileOf(String path) => File(path);
-
-  /// 恢复失败时用覆盖前的快照把数据放回去（静默，只记日志）。
-  Future<void> _restoreSnapshotQuietly(LedgerStore store, String json) async {
-    try {
-      await store.importJson(json);
-    } catch (e) {
-      AppLog.error('data', '恢复失败后回滚快照也失败了', e);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final countsAsync = ref.watch(tableCountsProvider);
@@ -283,101 +177,6 @@ class _DataManagePageState extends ConsumerState<DataManagePage> {
             ),
           ),
           const SizedBox(height: 18),
-          SectionLabel('自动备份',
-              trailing: HeaderAction(
-                label: '立即备份',
-                onPressed: _backupNow,
-              )),
-          Panel(
-            padding: EdgeInsets.zero,
-            child: _loadingBackups
-                ? const Padding(
-                    padding: EdgeInsets.all(14),
-                    child: Column(
-                      children: [
-                        Skeleton(height: 44, radius: 10),
-                        SizedBox(height: 8),
-                        Skeleton(height: 44, radius: 10),
-                      ],
-                    ),
-                  )
-                : _backups.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text('还没有自动备份。每次打开 App 会自动备份一份，保留最近 5 份。',
-                            style: TextStyle(
-                                fontSize: 12,
-                                height: 1.5,
-                                color: Palette.inkFaint(context))),
-                      )
-                    : Column(
-                        children: [
-                          for (var i = 0; i < _backups.length; i++) ...[
-                            if (i > 0) const Divider(height: 1, indent: 16),
-                            ListTile(
-                              dense: true,
-                              leading: Icon(Icons.history,
-                                  size: 18, color: Palette.inkSoft(context)),
-                              title: Text(_backups[i].name,
-                                  style: const TextStyle(fontSize: 13)),
-                              subtitle: Text(
-                                '${_dt(_backups[i].at)} · ${formatBytes(_backups[i].bytes)}',
-                                style: const TextStyle(fontSize: 10.5),
-                              ),
-                              trailing: PopupMenuButton<String>(
-                                icon: const Icon(Icons.more_horiz, size: 18),
-                                onSelected: (v) async {
-                                  if (v == 'restore') {
-                                    await _restore(_backups[i].path);
-                                  } else if (v == 'share') {
-                                    final text = await AutoBackup.read(
-                                        _fileOf(_backups[i].path));
-                                    await Share.share(text, subject: '简记备份');
-                                  } else if (v == 'delete') {
-                                    // 删除要确认：它删掉的很可能是唯一一份能救回数据的文件，
-                                    // 而旁边的「恢复」「分享」都有二次确认。
-                                    final yes = await showDialog<bool>(
-                                      context: context,
-                                      builder: (ctx) => AlertDialog(
-                                        title: const Text('删除这份备份？'),
-                                        content: const Text(
-                                            '删除后这份备份无法找回。确定要删吗？'),
-                                        actions: [
-                                          TextButton(
-                                              onPressed: () =>
-                                                  Navigator.pop(ctx, false),
-                                              child: const Text('取消')),
-                                          TextButton(
-                                            onPressed: () =>
-                                                Navigator.pop(ctx, true),
-                                            child: Text('删除',
-                                                style: TextStyle(
-                                                    color: Palette.expense)),
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                    if (yes != true) return;
-                                    await AutoBackup.delete(
-                                        _fileOf(_backups[i].path));
-                                    await _loadBackups();
-                                  }
-                                },
-                                itemBuilder: (_) => const [
-                                  PopupMenuItem(
-                                      value: 'restore', child: Text('恢复')),
-                                  PopupMenuItem(
-                                      value: 'share', child: Text('分享出去')),
-                                  PopupMenuItem(
-                                      value: 'delete', child: Text('删除')),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-          ),
-          const SizedBox(height: 18),
           SectionLabel('数据检查'),
           Panel(
             child: orphanAsync.when(
@@ -496,6 +295,4 @@ class _DataManagePageState extends ConsumerState<DataManagePage> {
     );
   }
 
-  static String _dt(DateTime t) =>
-      '${t.year}-${pad2(t.month)}-${pad2(t.day)} ${pad2(t.hour)}:${pad2(t.minute)}';
 }
