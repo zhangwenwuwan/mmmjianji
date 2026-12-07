@@ -203,6 +203,8 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
           reimburse: row.reimburse,
           // 简记自己导出的 CSV 带币种列，导回来要还回去；平台账单留空跟随账户。
           currency: row.currency.isEmpty ? null : row.currency,
+          // 账单自带时分，带上；没有就 null（首页显示 --:--）。
+          timeMinutes: row.timeMinutes,
         ));
         seen.add(fp);
       }

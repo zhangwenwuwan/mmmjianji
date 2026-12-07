@@ -421,6 +421,7 @@ class BillEntryInput {
     this.tags = '',
     this.reimburse = 0,
     this.currency,
+    this.timeMinutes,
   });
 
   final String flow;
@@ -431,6 +432,9 @@ class BillEntryInput {
   final String tags;
   final int reimburse;
   final String? currency;
+
+  /// 账单自带的时分（0-1439），null = 没有，首页显示 `--:--`。
+  final int? timeMinutes;
 }
 
 class Goal {
@@ -2449,7 +2453,7 @@ class LedgerStore {
           'split_cents': 0,
           'memo': r.memo,
           'day': dayKey(r.day),
-          'day_time': _timeKey(null),
+          'day_time': _timeKey(r.timeMinutes),
           'tags': r.tags,
           'reimburse': r.reimburse,
           'mood': 0,

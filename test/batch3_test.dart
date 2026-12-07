@@ -105,6 +105,15 @@ void main() {
       expect(r.rows.single.currency, 'USD');
     });
 
+    test('账单时间保留到分钟；只有日期的行留空', () {
+      const text = '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态\n'
+          '2026-10-01 12:30:00,商户消费,某店,午饭,支出,35.00,零钱,支付成功\n'
+          '2026-10-02,商户消费,某店,晚饭,支出,20.00,零钱,支付成功\n';
+      final r = parseBillCsv(text);
+      expect(r.rows[0].timeMinutes, 750, reason: '12:30 = 750 分钟');
+      expect(r.rows[1].timeMinutes, isNull);
+    });
+
     test('「对方已退还」与「部分退款」也跳过', () {
       final r = parseBillCsv(
         '$header'

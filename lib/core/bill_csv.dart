@@ -18,10 +18,14 @@ class BillRow {
     this.tags = '',
     this.reimburse = 0,
     this.currency = '',
+    this.timeMinutes,
   });
 
   final DateTime day;
   final int cents;
+
+  /// 账单自带的时分（0-1439）；没有就 null，首页显示 `--:--`。
+  final int? timeMinutes;
 
   /// 'in' / 'out'（转账行会被过滤掉：账单里没有转账语义）
   final String flow;
@@ -109,26 +113,46 @@ int? _parseAmount(String raw) {
   return cents.abs();
 }
 
-DateTime? _parseDate(String raw) {
+/// 账单日期 + 可选时分。
+class _ParsedDate {
+  const _ParsedDate(this.day, this.minutes);
+  final DateTime day;
+  final int? minutes;
+}
+
+_ParsedDate? _parseDate(String raw) {
   var t = raw.trim().replaceAll('"', '');
   if (t.isEmpty) return null;
   t = t.replaceAll('/', '-');
-  // 只取日期部分，时间丢弃
-  final datePart = t.split(RegExp(r'[ T]')).first;
-  final p = datePart.split('-');
+  // 日期和时间之间可能是空格或 T（ISO），连续分隔符合并成一次
+  final parts =
+      t.split(RegExp(r'[ T]+')).where((s) => s.isNotEmpty).toList();
+  final p = parts.first.split('-');
   if (p.length < 3) return null;
   final y = int.tryParse(p[0]);
   final m = int.tryParse(p[1]);
   final d = int.tryParse(p[2]);
   if (y == null || m == null || d == null) return null;
-  // 年份也要挡：DateTime(999999999, 1, 1) 会直接抛 RangeError，
-  // 而解析跑在 isolate 里，异常会一路冒到 UI 变成「解析按钮点了没反应」。
+  // 年份也要挡：DateTime(999999999, 1, 1) 会直接抛 RangeError。
   if (y < 1 || y > 9999) return null;
   if (m < 1 || m > 12 || d < 1) return null;
   // 还要挡住 2 月 31 日这种：DateTime(2026, 2, 31) 会**静默滚到 3 月 3 日**，
   // 那笔账就被记到下个月的统计里，而用户在界面上完全看不出来。
   if (d > DateTime(y, m + 1, 0).day) return null;
-  return DateTime(y, m, d);
+
+  // 账单时间是 "2026-12-03 11:11:30"：只取到分钟（Entry 的时间字段就是分钟）。
+  int? minutes;
+  if (parts.length > 1) {
+    final tp = parts[1].split(':');
+    if (tp.length >= 2) {
+      final h = int.tryParse(tp[0]);
+      final mi = int.tryParse(tp[1]);
+      if (h != null && mi != null && h >= 0 && h < 24 && mi >= 0 && mi < 60) {
+        minutes = h * 60 + mi;
+      }
+    }
+  }
+  return _ParsedDate(DateTime(y, m, d), minutes);
 }
 
 /// 作废状态词：这些行是退款单 / 失败单 / 关闭单，不能当真实收支入账。
@@ -253,9 +277,9 @@ BillParseResult _parseBillCsv(String text) {
 
   for (var i = headerIndex + 1; i < lines.length; i++) {
     final cells = splitCsvLine(lines[i]);
-    final day = _parseDate(_pick(cells, map, 'date'));
+    final parsed = _parseDate(_pick(cells, map, 'date'));
     final cents = _parseAmount(_pick(cells, map, 'amount'));
-    if (day == null || cents == null || cents == 0) {
+    if (parsed == null || cents == null || cents == 0) {
       skipped++;
       if (warnings.length < 5) warnings.add('第 ${i + 1} 行日期或金额无效，已跳过');
       continue;
@@ -292,8 +316,9 @@ BillParseResult _parseBillCsv(String text) {
 
     final reimburseText = _pick(cells, map, 'reimburse');
     rows.add(BillRow(
-      day: day,
+      day: parsed.day,
       cents: cents,
+      timeMinutes: parsed.minutes,
       flow: flow,
       category: _pick(cells, map, 'category'),
       counterparty: _pick(cells, map, 'counterparty'),
