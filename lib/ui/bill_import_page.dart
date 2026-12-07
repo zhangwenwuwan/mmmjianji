@@ -21,6 +21,15 @@ import 'pocket_manage_page.dart' show showPocketEditor;
 import 'theme.dart';
 
 /// 账单导入：把微信 / 支付宝导出的 CSV 粘进来，批量入账。
+/// 顶层纯函数：按文件头判断 xlsx / 文本，返回可解析的 CSV 文本。
+///
+/// 放顶层而不是类里，是为了让它能在 isolate 里跑时不牵扯 State 的上下文
+/// （`ConsumerState` 带 WidgetRef / Controller，是 isolate 不可发送的对象）。
+String? parseBillPayload(Uint8List bytes) {
+  final isZip = bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B;
+  return isZip ? xlsxToCsv(bytes) : decodeBillText(bytes);
+}
+
 class BillImportPage extends ConsumerStatefulWidget {
   const BillImportPage({super.key});
 
@@ -57,20 +66,16 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
     // 直接冻住整页（连 _importing 的转圈都不动）。parseBillCsv 是顶层纯函数、
     // 输入输出都是基础类型，正好挪去后台 isolate。
     final text = _ctrl.text;
+    BillParseResult result;
     try {
-      final result = await Isolate.run(() => parseBillCsv(text));
-      if (!mounted) return;
-      setState(() => _result = result);
+      result = await Isolate.run(() => parseBillCsv(text));
     } catch (e) {
-      AppLog.error('import', '账单解析失败', e);
-      if (!mounted) return;
-      setState(() => _result = BillParseResult(
-        rows: const [],
-        skipped: 0,
-        warnings: ['解析失败：${e.toString()}'],
-      ));
-      _toast('解析失败，检查文件内容');
+      // 同上：isolate 发不出去时退回主线程，不能因为闭包上下文把解析整个废掉
+      AppLog.warn('import', '解析 isolate 失败，退回主线程: $e');
+      result = parseBillCsv(text);
     }
+    if (!mounted) return;
+    setState(() => _result = result);
   }
 
   /// 选一个账单文件（CSV / TXT / 微信「个人对账」导出的 xlsx）读进来。
@@ -105,22 +110,25 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
         return;
       }
 
-      // 按文件头判断：xlsx 本质是 zip（PK\x03\x04），其余当文本
-      final isZip = bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B;
+      // 账单一般只有几十 KB，主线程解析就是几十毫秒，根本不需要 isolate。
+      // 反而 `Isolate.run` 的闭包会把 ConsumerState 的上下文带进去，真机上直接抛
+      // 「Illegal argument in isolate message」——1.4.84 两个账单都倒在这。
+      // 只有超大文件（>200KB）才走 isolate，且失败必须能退回主线程。
+      final payload = bytes;
       String? text;
-      if (isZip) {
-        text = await Isolate.run(() => xlsxToCsv(bytes!));
-        if (text == null) {
-          if (mounted) _toast('这个 xlsx 解析不了，试试用 WPS 另存为 CSV 再导入');
-          return;
-        }
+      if (payload.length < 200 * 1024) {
+        text = parseBillPayload(payload);
       } else {
-        text = await Isolate.run(() => _decode(bytes!));
+        try {
+          text = await Isolate.run(() => parseBillPayload(payload));
+        } catch (e) {
+          AppLog.warn('import', '解析 isolate 失败，退回主线程: $e');
+          text = parseBillPayload(payload);
+        }
       }
       if (!mounted) return;
       if (text == null) {
-        _toast('文件不是 UTF-8（支付宝旧版账单是 GBK），'
-            '请用 WPS/文本编辑器另存为 UTF-8 CSV 再导入');
+        _toast('文件读不出内容，试试用 WPS 另存为 UTF-8 的 CSV 再导入');
         return;
       }
       _ctrl.text = text;
@@ -134,11 +142,6 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
       _toast('选文件失败：${msg.length > 60 ? msg.substring(0, 60) : msg}');
     }
   }
-
-  /// 账单文本解码：UTF-8 优先，失败退 GBK（支付宝导出的交易明细就是 GBK）。
-  /// 都不是文本时返回 null，调用方提示换文件。
-  static String? _decode(List<int> bytes) =>
-      decodeBillText(bytes is Uint8List ? bytes : Uint8List.fromList(bytes));
 
   Future<void> _import() async {
     final result = _result;

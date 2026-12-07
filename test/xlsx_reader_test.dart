@@ -5,6 +5,7 @@ import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jianji/core/bill_csv.dart';
 import 'package:jianji/core/xlsx_reader.dart';
+import 'package:jianji/ui/bill_import_page.dart' show parseBillPayload;
 
 Uint8List _buildXlsx(String sheetXml, {String? sharedXml}) {
   final archive = Archive();
@@ -81,6 +82,21 @@ void main() {
 
     test('不是 zip（坏文件/纯文本）直接返回 null，不抛异常', () {
       expect(xlsxToCsv(Uint8List.fromList([0x41, 0x42, 0x43, 0x44])), isNull);
+    });
+
+    test('parseBillPayload 按文件头分流：zip 走 xlsx，其余走文本', () {
+      const sheet = '''<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+</sheetData></worksheet>''';
+      const sharedOnly = '''<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<si><t>交易时间</t></si><si><t>金额</t></si></sst>''';
+      final xlsx = _buildXlsx(sheet, sharedXml: sharedOnly);
+      expect(parseBillPayload(xlsx), contains('交易时间'));
+
+      final text = Uint8List.fromList(utf8.encode('日期,金额\n2026-01-01,10'));
+      expect(parseBillPayload(text), contains('2026-01-01'));
     });
   });
 }
