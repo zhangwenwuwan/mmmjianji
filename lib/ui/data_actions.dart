@@ -93,18 +93,42 @@ Future<void> copyBackup(BuildContext context, WidgetRef ref) async {
       '已复制到剪贴板（${(json.length / 1024).toStringAsFixed(1)} KB）· 临时中转，建议用「导出备份」存成文件');
 }
 
+/// 导出账单 CSV 文件（Excel / WPS 可直接打开，也可导进其他记账软件）。
+///
+/// 以前用 Share.share 甩一整段 CSV 文本，用户拿到的是可复制粘贴的文字；
+/// 现在写成 `.csv` 文件走系统分享，和导出备份一样。
 Future<void> exportCsv(BuildContext context, WidgetRef ref) async {
   final store = await ref.read(storeProvider.future);
   final book = await ref.read(activeBookProvider.future);
   final csv = await store.exportCsv(book.id);
   final rows = (csv.split('\r\n').length - 2).clamp(0, 1 << 30);
+  final now = DateTime.now();
+  final stamp =
+      '${now.year}${pad2(now.month)}${pad2(now.day)}_${pad2(now.hour)}${pad2(now.minute)}';
+  final safeTitle = book.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+  final fileName = '简记账单_${safeTitle}_$stamp.csv';
+
+  File file;
   try {
-    await Share.share(csv, subject: '简记-${book.title}-账单.csv');
-    if (context.mounted) _toast(context, '已导出 CSV（$rows 行）');
-  } catch (_) {
-    await Clipboard.setData(ClipboardData(text: csv));
-    if (!context.mounted) return;
-    _toast(context, '分享不可用，已复制 CSV 到剪贴板（$rows 行）');
+    final dir = await getTemporaryDirectory();
+    file = File('${dir.path}${Platform.pathSeparator}$fileName');
+    await file.writeAsString(csv, flush: true);
+  } catch (e) {
+    AppLog.error('data', '写 CSV 文件失败', e);
+    if (context.mounted) _toast(context, 'CSV 写入失败，请检查存储空间');
+    return;
+  }
+  if (!context.mounted) return;
+  try {
+    await Share.shareXFiles(
+      [XFile(file.path, name: fileName, mimeType: 'text/csv')],
+      subject: '简记账单 CSV $fileName',
+      text: '简记账单 CSV，可用 Excel / WPS 打开。',
+    );
+    if (context.mounted) _toast(context, '已导出账单 CSV（$rows 行）');
+  } catch (e) {
+    AppLog.error('data', '分享 CSV 文件失败', e);
+    if (context.mounted) _toast(context, '系统分享不可用，CSV 未导出');
   }
 }
 

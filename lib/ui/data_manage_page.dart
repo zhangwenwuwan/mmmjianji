@@ -9,7 +9,7 @@ import 'bucket_manage_page.dart';
 import 'common.dart';
 import 'category_migration_page.dart';
 import 'statement_share_page.dart';
-import 'data_actions.dart' show exportBackup, importFromFile;
+import 'data_actions.dart' show exportBackup, exportCsv, importFromFile;
 import 'motion.dart';
 import 'pocket_manage_page.dart';
 import 'recycle_bin_page.dart';
@@ -259,6 +259,13 @@ class _DataManagePageState extends ConsumerState<DataManagePage> {
                 ),
                 const Divider(height: 1, indent: 16),
                 ListTile(
+                  leading: const Icon(Icons.table_view_outlined),
+                  title: const Text('导出账单 CSV'),
+                  subtitle: const Text('Excel / WPS 直接打开 · 也能导进其他记账软件'),
+                  onTap: () => exportCsv(context, ref),
+                ),
+                const Divider(height: 1, indent: 16),
+                ListTile(
                   leading: const Icon(Icons.file_download_outlined),
                   title: const Text('导入备份'),
                   subtitle: const Text('选择备份文件恢复 · 会覆盖当前数据'),
@@ -267,8 +274,8 @@ class _DataManagePageState extends ConsumerState<DataManagePage> {
                 const Divider(height: 1, indent: 16),
                 ListTile(
                   leading: const Icon(Icons.account_balance_outlined),
-                  title: const Text('微信 / 支付宝账单导入'),
-                  subtitle: const Text('从账单 CSV 里识别流水'),
+                  title: const Text('账单导入'),
+                  subtitle: const Text('微信 / 支付宝 / 其他记账软件 CSV'),
                   onTap: () => Navigator.of(context)
                       .push(AppPageRoute(page: const BillImportPage())),
                 ),

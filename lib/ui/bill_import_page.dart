@@ -223,9 +223,19 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
         ...await store.buckets(book.id, 'out'),
         ...await store.buckets(book.id, 'in'),
       ];
-      final bucketByName = {
-        for (final b in buckets) b.title: b,
+      // 按「方向 + 名称」索引：支出和收入都有「其他」，只按名称会互相覆盖
+      final bucketByKey = {
+        for (final b in buckets) '${b.flow}:${b.title}': b,
       };
+      // 精确名优先；对不上再走外部分类名归一（餐饮美食 → 食）
+      Bucket? resolveBucket(String flow, String category) {
+        if (category.isEmpty) return null;
+        final direct = bucketByKey['$flow:$category'];
+        if (direct != null) return direct;
+        final normalized = normalizeBillCategory(category);
+        if (normalized == null) return null;
+        return bucketByKey['$flow:$normalized'];
+      }
 
       // 与已有流水的重复由用户在「可能重复」列表里勾选决定（_skip）；
       // 这里只在批内再做一次指纹去重，防止账单文件自身有重复行。
@@ -245,7 +255,7 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
           duplicated++;
           continue;
         }
-        final bucket = bucketByName[row.category];
+        final bucket = resolveBucket(row.flow, row.category);
         pending.add(BillEntryInput(
           flow: row.flow,
           amountCents: row.cents,
@@ -317,6 +327,7 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
                 Text(
                   '微信：我 → 服务 → 钱包 → 账单 → 常见问题 → 下载账单 → 用于个人对账\n'
                   '支付宝：我的 → 账单 → 右上角 … → 开具交易流水证明 → 用于个人对账\n'
+                  '其他记账软件：导出 CSV 后直接选，认「日期 + 金额」两列（分类 / 备注 / 收支会尽量识别）。\n'
                   '解压后直接选 CSV 或 xlsx（微信新版是 xlsx），也可以粘贴内容。',
                   style: TextStyle(
                       fontSize: 12,
@@ -605,7 +616,7 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
             Text(
               '导入前会把「同一天 + 同金额 + 同方向」的已有记录列出来，由你决定跳过还是照常导入；'
               '已退款 / 交易关闭的作废单会自动跳过，所以合计可能比账单少。'
-              '分类名能对上就自动归类，对不上记为「未分类」。',
+              '分类名能对上就自动归类（餐饮→食、交通→行 这类常见名会自动对应），对不上记为「未分类」。',
               style: TextStyle(
                   fontSize: 12, height: 1.5, color: Palette.inkFaint(context)),
             ),

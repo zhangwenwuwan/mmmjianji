@@ -123,7 +123,17 @@ class _ParsedDate {
 _ParsedDate? _parseDate(String raw) {
   var t = raw.trim().replaceAll('"', '');
   if (t.isEmpty) return null;
-  t = t.replaceAll('/', '-');
+  // 其他记账软件常见日期写法：2026/12/3、2026.12.03、2026年12月3日
+  t = t
+      .replaceAll('年', '-')
+      .replaceAll('月', '-')
+      .replaceAll('日', ' ')
+      .replaceAll('号', ' ')
+      .replaceAll('/', '-');
+  t = t.replaceFirstMapped(
+    RegExp(r'^(\d{4})\.(\d{1,2})\.(\d{1,2})'),
+    (m) => '${m[1]}-${m[2]}-${m[3]}',
+  );
   // 日期和时间之间可能是空格或 T（ISO），连续分隔符合并成一次
   final parts =
       t.split(RegExp(r'[ T]+')).where((s) => s.isNotEmpty).toList();
@@ -176,38 +186,103 @@ const _kVoidStatusWords = <String>[
 ];
 
 /// 找表头：返回列名 → 下标
+///
+/// 除了微信/支付宝/简记自身，还要认「钱迹、鲨鱼、随手记」等常见记账软件的
+/// 导出列名（日期/时间、类型/收支、类别/分类、金额、备注/摘要）。
 Map<String, int> _mapHeader(List<String> cells) {
   final map = <String, int>{};
   for (var i = 0; i < cells.length; i++) {
     final c = cells[i].replaceAll('"', '').trim();
     if (c.isEmpty) continue;
-    if (c.contains('交易时间') || c == '日期' || c == '时间') {
+    final lower = c.toLowerCase();
+    if (c.contains('交易时间') ||
+        c.contains('日期') ||
+        c == '时间' ||
+        lower == 'date' ||
+        lower == 'time') {
       map.putIfAbsent('date', () => i);
-    } else if (c.contains('金额')) {
+    } else if (c.contains('金额') || lower == 'amount' || lower == 'money') {
       map.putIfAbsent('amount', () => i);
-    } else if (c.contains('收/支') || c.contains('收支类型') || c == '类型') {
+    } else if (c.contains('收/支') ||
+        c.contains('收支') ||
+        c == '类型' ||
+        c == '方向' ||
+        lower == 'type') {
       map.putIfAbsent('flow', () => i);
-    } else if (c.contains('交易分类') || c.contains('分类')) {
+    } else if (c.contains('分类') ||
+        c.contains('类别') ||
+        c == '类目' ||
+        lower == 'category') {
       map.putIfAbsent('category', () => i);
     } else if (c.contains('交易对方') || c.contains('对方')) {
       map.putIfAbsent('counterparty', () => i);
-    } else if (c.contains('商品说明') || c.contains('商品') || c == '备注') {
+    } else if (c.contains('商品说明') ||
+        c.contains('商品') ||
+        c == '备注' ||
+        c == '摘要' ||
+        c == '说明' ||
+        c == '描述' ||
+        lower == 'memo' ||
+        lower == 'note' ||
+        lower == 'remark') {
       map.putIfAbsent('memo', () => i);
     } else if (c.contains('支付方式') ||
         c.contains('收/付款方式') ||
-        c.contains('付款方式')) {
+        c.contains('付款方式') ||
+        c == '账户' ||
+        lower == 'account') {
       map.putIfAbsent('method', () => i);
-    } else if (c == '标签') {
+    } else if (c == '标签' || lower == 'tag' || lower == 'tags') {
       map.putIfAbsent('tags', () => i);
     } else if (c == '报销') {
       map.putIfAbsent('reimburse', () => i);
-    } else if (c == '币种') {
+    } else if (c == '币种' || lower == 'currency') {
       map.putIfAbsent('currency', () => i);
-    } else if (c.contains('交易状态') || c.contains('当前状态')) {
+    } else if (c.contains('交易状态') || c.contains('当前状态') || c == '状态') {
       map.putIfAbsent('status', () => i);
     }
   }
   return map;
+}
+
+/// 其他记账软件的分类名 → 简记内置分类名。对不上就返回 null（记为未分类）。
+///
+/// 简记内置是单字（食/行/住/购/玩/医/学/礼），钱迹/鲨鱼等导出是「餐饮美食」
+/// 「交通出行」这种两字以上，不归一的话导进来全是未分类。
+const _kBillCategoryAliases = <String, String>{
+  '餐饮': '食', '美食': '食', '饮食': '食', '吃饭': '食', '餐饮美食': '食',
+  '食品': '食', '外卖': '食', '买菜': '食', '零食': '食',
+  '交通': '行', '出行': '行', '打车': '行', '公交': '行', '地铁': '行',
+  '加油': '行', '停车': '行', '交通出行': '行', '路费': '行',
+  '住房': '住', '房租': '住', '居住': '住', '水电': '住', '物业': '住',
+  '家居': '住', '房贷': '住',
+  '购物': '购', '日用': '购', '日用品': '购', '服饰': '购', '超市': '购',
+  '网购': '购', '数码': '购', '美妆': '购',
+  '娱乐': '玩', '休闲': '玩', '旅行': '玩', '旅游': '玩', '电影': '玩',
+  '游戏': '玩', '运动': '玩', '酒店旅游': '玩',
+  '医疗': '医', '健康': '医', '看病': '医', '药品': '医', '医药': '医',
+  '教育': '学', '学习': '学', '培训': '学', '学费': '学', '书籍': '学',
+  '学习培训': '学',
+  '人情': '礼', '礼物': '礼', '社交': '礼', '礼品': '礼', '请客': '礼',
+  '工资': '工资', '薪水': '工资', '薪酬': '工资', '奖金': '工资',
+  '副业': '副业', '兼职': '副业', '外快': '副业',
+  '理财': '理财', '投资': '理财', '利息': '理财', '基金': '理财',
+  '股票': '理财', '收益': '理财',
+  '红包': '红包',
+  '其他': '其他', '其它': '其他',
+};
+
+/// 把外部分类名归一到简记的内置分类名；认不出返回 null。
+String? normalizeBillCategory(String raw) {
+  final t = raw.trim();
+  if (t.isEmpty) return null;
+  final direct = _kBillCategoryAliases[t];
+  if (direct != null) return direct;
+  // 名称里含关键词也算：「交通出行-打车」→ 行
+  for (final e in _kBillCategoryAliases.entries) {
+    if (e.key.length >= 2 && t.contains(e.key)) return e.value;
+  }
+  return null;
 }
 
 String _pick(List<String> cells, Map<String, int> map, String key) {

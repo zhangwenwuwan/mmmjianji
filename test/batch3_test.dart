@@ -165,6 +165,40 @@ void main() {
       );
     });
 
+    test('其他记账软件 CSV：类别 / 摘要 / 收支 列名别名', () {
+      const text = '日期,类别,金额,收支,摘要\n'
+          '2026-10-01,餐饮美食,35.00,支出,午饭\n'
+          '2026-10-02,交通出行,12.50,支出,打车\n'
+          '2026-10-03,工资,8000,收入,十月工资\n';
+      final r = parseBillCsv(text);
+      expect(r.source, 'generic');
+      expect(r.rows.length, 3);
+      expect(r.rows[0].category, '餐饮美食');
+      expect(r.rows[0].memo, '午饭');
+      expect(r.rows[0].flow, 'out');
+      expect(r.rows[1].flow, 'out');
+      expect(r.rows[2].flow, 'in');
+      expect(r.rows[2].cents, 800000);
+    });
+
+    test('其他日期写法：2026.12.03 与 2026年12月3日', () {
+      const text = '日期,金额,备注\n'
+          '2026.12.03,35.00,a\n'
+          '2026年12月4日,20.00,b\n';
+      final r = parseBillCsv(text);
+      expect(r.rows.length, 2);
+      expect(r.rows[0].day, DateTime(2026, 12, 3));
+      expect(r.rows[1].day, DateTime(2026, 12, 4));
+    });
+
+    test('外部分类名归一：餐饮美食→食、交通出行→行、认不出→null', () {
+      expect(normalizeBillCategory('餐饮美食'), '食');
+      expect(normalizeBillCategory('交通出行'), '行');
+      expect(normalizeBillCategory('工资'), '工资');
+      expect(normalizeBillCategory('某某奇怪分类'), isNull);
+      expect(normalizeBillCategory(''), isNull);
+    });
+
     test('去重指纹含收支方向：同天同金额同备注的收与出是两笔', () {
       final day = DateTime(2026, 10, 1);
       final out = billFingerprint(day, 1000, 'x', flow: 'out');
