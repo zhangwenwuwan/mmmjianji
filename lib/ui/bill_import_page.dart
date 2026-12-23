@@ -237,6 +237,40 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
         return bucketByKey['$flow:$normalized'];
       }
 
+      // 认不出的分类自动新建（用账单上的原名），别让它们全堆进「未分类」。
+      // 先精确匹配 / 别名归一；都不行才新建。
+      final toCreate = collectNewCategories(
+        [
+          for (var i = 0; i < result.rows.length; i++)
+            if (!_skip.contains(i)) result.rows[i],
+        ],
+        bucketByKey.keys.toSet(),
+      );
+      final created = <String>[];
+      for (final nc in toCreate) {
+        final glyph = nc.flow == 'in' ? 'ic:in_other' : 'ic:out_other';
+        try {
+          final id = await store.addBucket(
+            bookId: book.id,
+            title: nc.title,
+            glyph: glyph,
+            flow: nc.flow,
+          );
+          bucketByKey['${nc.flow}:${nc.title}'] = Bucket(
+            id: id,
+            bookId: book.id,
+            title: nc.title,
+            glyph: glyph,
+            flow: nc.flow,
+            archived: false,
+          );
+          created.add(nc.title);
+        } catch (e) {
+          // 建分类失败不拦导入：这一笔会落到「未分类」
+          AppLog.warn('import', '自动新建分类失败: ${nc.title} $e');
+        }
+      }
+
       // 与已有流水的重复由用户在「可能重复」列表里勾选决定（_skip）；
       // 这里只在批内再做一次指纹去重，防止账单文件自身有重复行。
       final seen = <String>{};
@@ -285,7 +319,8 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
       // 导入完回明细页，让用户马上看到新记录
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).toast('导入 $inserted 笔'
-            '${duplicated > 0 ? '，跳过重复 $duplicated 笔' : ''}');
+            '${duplicated > 0 ? '，跳过重复 $duplicated 笔' : ''}'
+            '${created.isNotEmpty ? '，新建分类 ${created.length} 个' : ''}');
     } catch (e) {
       if (!mounted) return;
       setState(() => _importing = false);

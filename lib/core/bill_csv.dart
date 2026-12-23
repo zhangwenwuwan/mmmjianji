@@ -165,6 +165,20 @@ _ParsedDate? _parseDate(String raw) {
   return _ParsedDate(DateTime(y, m, d), minutes);
 }
 
+/// 解析独立「时间」列的时分（11:11 / 11:11:30 / 11：11），返回 0-1439。
+int? _parseClock(String raw) {
+  final t = raw.trim().replaceAll('"', '');
+  if (t.isEmpty) return null;
+  final m = RegExp(r'^(\d{1,2})[:：](\d{2})').firstMatch(t);
+  if (m == null) return null;
+  final h = int.tryParse(m.group(1)!);
+  final mi = int.tryParse(m.group(2)!);
+  if (h == null || mi == null || h < 0 || h > 23 || mi < 0 || mi > 59) {
+    return null;
+  }
+  return h * 60 + mi;
+}
+
 /// 作废状态词：这些行是退款单 / 失败单 / 关闭单，不能当真实收支入账。
 /// 支付宝常见「交易关闭 / 退款成功 / 已全额退款」，微信常见「已全额退款 / 已退款」。
 const _kVoidStatusWords = <String>[
@@ -191,16 +205,19 @@ const _kVoidStatusWords = <String>[
 /// 导出列名（日期/时间、类型/收支、类别/分类、金额、备注/摘要）。
 Map<String, int> _mapHeader(List<String> cells) {
   final map = <String, int>{};
-  for (var i = 0; i < cells.length; i++) {
-    final c = cells[i].replaceAll('"', '').trim();
+  final names = [for (final s in cells) s.replaceAll('"', '').trim()];
+  // 同时有「日期」和「时间」两列时，时间列是时分（11:11:30）；
+  // 只有「时间」一列时，它才是完整的日期时间（如 2026-12-03 11:11:30）。
+  final hasDateCol = names.any(
+      (c) => c.contains('日期') || c.contains('交易时间') || c.contains('记账时间'));
+  for (var i = 0; i < names.length; i++) {
+    final c = names[i];
     if (c.isEmpty) continue;
     final lower = c.toLowerCase();
-    if (c.contains('交易时间') ||
-        c.contains('日期') ||
-        c == '时间' ||
-        lower == 'date' ||
-        lower == 'time') {
+    if (c.contains('交易时间') || c.contains('日期') || lower == 'date') {
       map.putIfAbsent('date', () => i);
+    } else if (c == '时间' || c == '时刻' || lower == 'time') {
+      map.putIfAbsent(hasDateCol ? 'time' : 'date', () => i);
     } else if (c.contains('金额') || lower == 'amount' || lower == 'money') {
       map.putIfAbsent('amount', () => i);
     } else if (c.contains('收/支') ||
@@ -369,10 +386,17 @@ BillParseResult _parseBillCsv(String text) {
       skipped++;
       continue;
     }
+    final flowLower = flowRaw.toLowerCase();
     String flow;
-    if (flowRaw.contains('收入') || flowRaw == '收') {
+    if (flowRaw.contains('收入') ||
+        flowRaw == '收' ||
+        flowRaw == '入' ||
+        flowLower.contains('income')) {
       flow = 'in';
-    } else if (flowRaw.contains('支出') || flowRaw == '支') {
+    } else if (flowRaw.contains('支出') ||
+        flowRaw == '支' ||
+        flowRaw == '出' ||
+        flowLower.contains('expense')) {
       flow = 'out';
     } else if (flowRaw.contains('转账')) {
       // 简记自身导出 / 平台账单里的转账行：账单没有转账语义，跳过
@@ -393,7 +417,8 @@ BillParseResult _parseBillCsv(String text) {
     rows.add(BillRow(
       day: parsed.day,
       cents: cents,
-      timeMinutes: parsed.minutes,
+      timeMinutes:
+          parsed.minutes ?? _parseClock(_pick(cells, map, 'time')),
       flow: flow,
       category: _pick(cells, map, 'category'),
       counterparty: _pick(cells, map, 'counterparty'),
@@ -448,6 +473,34 @@ List<({int row, int existing})> matchDuplicateRows(
     }
   }
   return pairs;
+}
+
+/// 找出「App 里没有、别名也归不过去」的分类，导入时按账单原名自动新建。
+///
+/// [knownKeys] 是现有分类的 `flow:title` 集合。输出按 flow+原名去重，
+/// 顺序保持首次出现的顺序。
+List<({String flow, String title})> collectNewCategories(
+  List<BillRow> rows,
+  Set<String> knownKeys,
+) {
+  bool resolvable(String flow, String cat) {
+    if (knownKeys.contains('$flow:$cat')) return true;
+    final n = normalizeBillCategory(cat);
+    return n != null && knownKeys.contains('$flow:$n');
+  }
+
+  final seen = <String>{};
+  final out = <({String flow, String title})>[];
+  for (final r in rows) {
+    final cat = r.category.trim();
+    if (cat.isEmpty) continue;
+    final key = '${r.flow}:$cat';
+    if (seen.contains(key)) continue;
+    if (resolvable(r.flow, cat)) continue;
+    seen.add(key);
+    out.add((flow: r.flow, title: cat));
+  }
+  return out;
 }
 
 /// 去重指纹：同一天、同金额、同备注、**同收支方向**视为重复。

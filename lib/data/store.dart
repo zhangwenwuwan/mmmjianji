@@ -4891,7 +4891,7 @@ class LedgerStore {
       args.add(dayKey(to));
     }
     final rows = await _db.rawQuery(
-      "SELECT e.day, e.flow, e.amount_cents, e.memo, e.tags, e.reimburse, "
+      "SELECT e.day, e.day_time, e.flow, e.amount_cents, e.memo, e.tags, e.reimburse, "
       "COALESCE(b.title, '') AS bucket, COALESCE(p.title, '') AS pocket, "
       // 币种必须优先取这一笔自己的：一笔 USD 支出记在 CNY 账户上时，
       // 用账户币种会把它导成「10.00 CNY」，和实际差一个汇率。
@@ -4915,7 +4915,7 @@ class LedgerStore {
 
     final buf = StringBuffer('\uFEFF');
     // 用 CRLF：Excel / WPS 对 \n 结尾的 CSV 兼容性差
-    buf.write('日期,类型,金额,币种,分类,账户,转入账户,备注,标签,报销\r\n');
+    buf.write('日期时间,类型,金额,币种,分类,账户,转入账户,备注,标签,报销\r\n');
     for (final r in rows) {
       final cents = (r['amount_cents'] as num?)?.toInt() ?? 0;
       final flowText = switch (r['flow']) {
@@ -4928,8 +4928,12 @@ class LedgerStore {
         2 => '已报销',
         _ => '',
       };
+      // 有记时分就写「2026-10-08 07:30」；没记时分的旧账只写日期
+      final day = (r['day'] as String?) ?? '';
+      final dayTime = (r['day_time'] as String?) ?? '';
+      final when = dayTime.isEmpty ? day : '$day $dayTime';
       buf.write([
-        esc(r['day']),
+        esc(when),
         esc(flowText),
         esc((cents / 100).toStringAsFixed(2)),
         esc(r['currency']),

@@ -199,6 +199,48 @@ void main() {
       expect(normalizeBillCategory(''), isNull);
     });
 
+    test('独立「时间」列（日期 + 时分）会合并进分钟', () {
+      const text = '日期,时间,金额,收/支,备注\n'
+          '2026-10-01,12:30:00,35.00,支出,午饭\n';
+      final r = parseBillCsv(text);
+      expect(r.rows.single.day, DateTime(2026, 10, 1));
+      expect(r.rows.single.timeMinutes, 750);
+    });
+
+    test('只有「时间」一列时，它是完整日期时间', () {
+      const text = '时间,金额,备注\n'
+          '2026-10-01 12:30:00,35.00,午饭\n';
+      final r = parseBillCsv(text);
+      expect(r.rows.single.day, DateTime(2026, 10, 1));
+      expect(r.rows.single.timeMinutes, 750);
+    });
+
+    test('收支列「入 / 出」也认', () {
+      const text = '日期,金额,收支,备注\n'
+          '2026-10-01,35.00,出,午饭\n'
+          '2026-10-02,100,入,退款\n';
+      final r = parseBillCsv(text);
+      expect(r.rows[0].flow, 'out');
+      expect(r.rows[1].flow, 'in');
+    });
+
+    test('认不出的分类才收集新建：已知 / 可归一的不新建', () {
+      List<BillRow> rows(List<String> cats) => [
+            for (var i = 0; i < cats.length; i++)
+              BillRow(
+                  day: DateTime(2026, 10, 1 + i),
+                  cents: 100,
+                  flow: 'out',
+                  category: cats[i]),
+          ];
+      final out = collectNewCategories(
+        rows(['食', '餐饮', '宠物', '宠物', '咖啡']),
+        {'out:食', 'out:行', 'out:其他'},
+      );
+      // 食：精确命中；餐饮：归一为食；宠物/咖啡：新建并按首次出现顺序去重
+      expect(out.map((e) => e.title).toList(), ['宠物', '咖啡']);
+    });
+
     test('去重指纹含收支方向：同天同金额同备注的收与出是两笔', () {
       final day = DateTime(2026, 10, 1);
       final out = billFingerprint(day, 1000, 'x', flow: 'out');

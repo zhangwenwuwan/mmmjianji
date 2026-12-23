@@ -284,6 +284,7 @@ void main() {
         amountCents: 1234,
         memo: '早餐,豆浆', // 含逗号，必须被引号包起来
         day: DateTime(2026, 10, 8),
+        timeMinutes: 450, // 07:30 —— 导出要带时分
         tags: 'a,b',
         reimburse: 1,
       );
@@ -291,9 +292,9 @@ void main() {
       expect(csv.startsWith('\uFEFF'), isTrue, reason: '必须带 BOM，否则 Excel 乱码');
       final lines = csv.split('\r\n');
       expect(lines.first.replaceFirst('\uFEFF', ''),
-          '日期,类型,金额,币种,分类,账户,转入账户,备注,标签,报销');
+          '日期时间,类型,金额,币种,分类,账户,转入账户,备注,标签,报销');
       final row = lines[1];
-      expect(row.contains('2026-10-08'), isTrue);
+      expect(row.contains('2026-10-08 07:30'), isTrue);
       expect(row.contains('支出'), isTrue);
       expect(row.contains('12.34'), isTrue);
       expect(row.contains('"早餐,豆浆"'), isTrue);
