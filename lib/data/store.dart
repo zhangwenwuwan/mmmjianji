@@ -2471,6 +2471,30 @@ class LedgerStore {
     });
   }
 
+  /// 给旧流水补时分：只补 `day_time` 为空的记录，绝不覆盖已有时间。
+  ///
+  /// 场景：早期导入/手动记的账没有时分（首页显示 `--:--`），后来重新导入
+  /// 账单时这些记录会按「同天+同金额+同方向」被判为重复。用户在重复列表里
+  /// 勾选跳过（不新增重复），这里顺手把账单上的时分补给旧记录。
+  /// 返回真正更新的条数。
+  Future<int> backfillEntryTimes(Map<int, int> minutesByEntryId) async {
+    if (minutesByEntryId.isEmpty) return 0;
+    var updated = 0;
+    await _db.transaction((txn) async {
+      for (final e in minutesByEntryId.entries) {
+        final t = _timeKey(e.value);
+        if (t == null) continue;
+        updated += await txn.update(
+          'entries',
+          {'day_time': t},
+          where: "id = ? AND (day_time IS NULL OR day_time = '')",
+          whereArgs: [e.key],
+        );
+      }
+    });
+    return updated;
+  }
+
   Future<int> addEntry({
     required int bookId,
     required int pocketId,

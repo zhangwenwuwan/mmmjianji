@@ -302,6 +302,42 @@ void main() {
     });
   });
 
+  group('导入补时间', () {
+    test('旧记录缺时分时补上，已有时间的记录不覆盖', () async {
+      final cash = (await store.allPockets(includeArchived: false)).first;
+      final d = DateTime(2026, 11, 1);
+      await store.addBillEntries(bookId, cash.id, [
+        BillEntryInput(
+          flow: 'out',
+          amountCents: 1234,
+          memo: '旧账',
+          day: d,
+        ),
+        BillEntryInput(
+          flow: 'out',
+          amountCents: 2000,
+          memo: '已有时分',
+          day: d,
+          timeMinutes: 600,
+        ),
+      ]);
+      final rows = await store.entriesBetween(bookId, d, d);
+      final old = rows.firstWhere((e) => e.memo == '旧账');
+      final timed = rows.firstWhere((e) => e.memo == '已有时分');
+      expect(old.timeMinutes, isNull);
+
+      final n = await store.backfillEntryTimes({
+        old.id: 9 * 60 + 5,
+        timed.id: 11 * 60,
+      });
+      expect(n, 1, reason: '只有缺时分的那条会被更新');
+
+      final after = await store.entriesBetween(bookId, d, d);
+      expect(after.firstWhere((e) => e.id == old.id).timeMinutes, 545);
+      expect(after.firstWhere((e) => e.id == timed.id).timeMinutes, 600);
+    });
+  });
+
   group('账单 CSV 解析', () {
     test('微信格式', () {
       const text = '交易时间,交易类型,交易对方,商品,收/支,金额(元),支付方式,当前状态\n'

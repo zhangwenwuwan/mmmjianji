@@ -305,9 +305,22 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
         ));
         seen.add(fp);
       }
+      // 勾选跳过（视为重复）的行里，旧记录若缺时分、账单有，就把时分补上。
+      // 不补的话：用户以前导入/手记的记录永远停留在 `--:--`，再导同一批又被
+      // 当成重复跳过，看着像「新版保留了时分却没生效」。
+      final backfill = <int, int>{};
+      for (final d in _dupes) {
+        if (_skip.contains(d.index) &&
+            d.match.timeMinutes == null &&
+            d.row.timeMinutes != null) {
+          backfill[d.match.id] = d.row.timeMinutes!;
+        }
+      }
+
       // 一个事务全落库：中途失败全部回滚，不留「导入失败但进了一半」的烂摊子。
       await store.addBillEntries(book.id, pocket.id, pending);
       final inserted = pending.length;
+      final backfilled = await store.backfillEntryTimes(backfill);
 
       if (!mounted) return;
       bumpRevision(ref);
@@ -320,6 +333,7 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).toast('导入 $inserted 笔'
             '${duplicated > 0 ? '，跳过重复 $duplicated 笔' : ''}'
+            '${backfilled > 0 ? '，为 $backfilled 笔旧记录补全时间' : ''}'
             '${created.isNotEmpty ? '，新建分类 ${created.length} 个' : ''}');
     } catch (e) {
       if (!mounted) return;
@@ -331,6 +345,13 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
 
   void _toast(String text) {
     ScaffoldMessenger.of(context).toast(text);
+  }
+
+  /// 分钟数 → 'HH:mm'；没有时分显示 '--:--'（与首页时间轴一致）。
+  static String _hm(int? minutes) {
+    if (minutes == null) return '--:--';
+    return '${(minutes ~/ 60).toString().padLeft(2, '0')}:'
+        '${(minutes % 60).toString().padLeft(2, '0')}';
   }
 
   @override
@@ -540,7 +561,8 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
                     const SizedBox(height: 4),
                     Text(
                       '同一天 + 同金额 + 同方向的记录列在下面。勾选的不会导入；'
-                      '如果确实是两笔，取消勾选即可。',
+                      '如果确实是两笔，取消勾选即可。旧记录缺少时分时，'
+                      '勾选跳过会顺带把账单上的时间补上。',
                       style: TextStyle(
                           fontSize: 11.5,
                           height: 1.5,
@@ -580,8 +602,11 @@ class _BillImportPageState extends ConsumerState<BillImportPage> {
                           style: const TextStyle(fontSize: 13),
                         ),
                         subtitle: Text(
-                          '账单：${billMemoOf(d.row).isEmpty ? '（无备注）' : billMemoOf(d.row)}\n'
-                          '已有：${d.match.memo.isEmpty ? '（无备注）' : d.match.memo}',
+                          '账单：${_hm(d.row.timeMinutes)}'
+                          '${billMemoOf(d.row).isEmpty ? '（无备注）' : billMemoOf(d.row)}\n'
+                          '已有：${_hm(d.match.timeMinutes)}'
+                          '${d.match.memo.isEmpty ? '（无备注）' : d.match.memo}'
+                          '${_skip.contains(d.index) && d.match.timeMinutes == null && d.row.timeMinutes != null ? '（将补全时间）' : ''}',
                           style: const TextStyle(fontSize: 11),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
